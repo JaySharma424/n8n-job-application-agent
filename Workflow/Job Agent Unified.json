@@ -1,0 +1,1747 @@
+{
+  "name": "Job Agent Unified",
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "nodes": [
+    {
+      "name": "Control Panel",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -380
+      ],
+      "parameters": {
+        "width": 760,
+        "height": 300,
+        "color": 5,
+        "content": "## Job Agent Control Panel\n**Jobs:** daily 10 AM and 6 PM\n**Follow-ups:** weekdays 11 AM\n**Settings:** `Profile` and `Roles` tabs\n**Tracker:** `Job Agent Tracker` tab\n**Approval reply:** `all`, `none`, `1,3`, `all except 2`\n\nNothing is sent without your reply."
+      }
+    },
+    {
+      "name": "Jobs 10AM 6PM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 10,18 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Manual test",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        160
+      ],
+      "parameters": {}
+    },
+    {
+      "name": "Follow-ups 11AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        320
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 11 * * 1-5"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Read Profile",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        220,
+        160
+      ],
+      "executeOnce": true,
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "your_sheet_id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Profile"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Read Roles",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        440,
+        160
+      ],
+      "executeOnce": true,
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "your_sheet_id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Roles"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        160
+      ],
+      "parameters": {
+        "jsCode": "// ========== JOB AGENT CONTROL PANEL ==========\n// Edit values in the Profile and Roles tabs, not here.\nconst SHEET_ID = 'your_sheet_id';\n// ---- tolerant sheet reader: works with proper columns OR a whole CSV row crammed in one cell ----\nconst parseCsvLine = (s) => {\n  const out = []; let cur = '', q = false;\n  for (let i = 0; i < s.length; i++) {\n    const c = s[i];\n    if (q) { if (c === '\"' && s[i+1] === '\"') { cur += '\"'; i++; } else if (c === '\"') q = false; else cur += c; }\n    else if (c === '\"') q = true;\n    else if (c === ',') { out.push(cur); cur = ''; }\n    else cur += c;\n  }\n  out.push(cur); return out;\n};\nconst readRows = (node, headers) => $(node).all().map(i => i.json).map(j => {\n  if (headers.every(h => h in j)) return j;\n  const cells = parseCsvLine(String(Object.values(j)[0] ?? '').replace(/^\"|\"$/g, ''));\n  return Object.fromEntries(headers.map((h, k) => [h, cells[k]]));\n});\nconst p = Object.fromEntries(readRows('Read Profile', ['key','value']).map(r => [String(r.key).trim(), r.value]));\nconst roles = readRows('Read Roles', ['role','terms','resume_file_id','resume_name','facts']).filter(r => r.role);\nconst errors = [];\n\nconst text = (k, d = '') => String(p[k] ?? d).trim();\nconst num = (k, d, min, max) => {\n  const n = Number(p[k] ?? d);\n  if (!(n >= min && n <= max)) errors.push(`${k} must be ${min} to ${max}`);\n  return n;\n};\nconst list = (s, sep = ',') => String(s || '').split(sep).map(v => v.trim()).filter(Boolean);\n\n// ---------- Validation ----------\nfor (const k of ['myName', 'myEmail', 'phone', 'intro', 'llmModel'])\n  if (!text(k)) errors.push(`Profile is missing ${k}`);\nconst allowed = ['Business Analyst', 'Data Analyst', 'Data Scientist', 'AI Engineer'];\nfor (const r of roles) {\n  if (!allowed.includes(r.role)) errors.push(`Unknown role: ${r.role}`);\n  if (!r.resume_file_id) errors.push(`${r.role}: resume_file_id missing`);\n  if (!r.facts) errors.push(`${r.role}: facts missing`);\n}\nif (!roles.length) errors.push('Roles tab is empty');\n\nconst cfg = {\n  // ---------- Identity ----------\n  myName: text('myName'), myEmail: text('myEmail'), phone: text('phone'),\n  headline: text('headline'), intro: text('intro'),\n  linkedin: text('linkedin'), github: text('github'), portfolio: text('portfolio'),\n  // ---------- Writing style ----------\n  llmModel: text('llmModel'), tone: text('tone', 'polite'),\n  maxWords: num('maxWords', 130, 60, 220),\n  accentColor: text('accentColor', '#4f46e5'),\n  subjectTemplate: text('subjectTemplate', 'Application for {role} | {name}'),\n  // ---------- Limits and filters ----------\n  maxPerRun: num('maxPerRun', 20, 1, 100),\n  maxYears: num('maxMinYearsRequired', 2, 0, 99),\n  lookbackDays: num('lookbackDays', 30, 1, 90),\n  postMaxAgeDays: num('postMaxAgeDays', 5, 1, 30),\n  blockedDomains: list(text('blockedDomains')),\n  // ---------- Roles ----------\n  searchRoles: roles.map(r => ({ key: r.role, terms: list(r.terms) })),\n  resumes: Object.fromEntries(roles.map(r => [r.role, { fileId: r.resume_file_id, name: r.resume_name }])),\n  facts: Object.fromEntries(roles.map(r => [r.role, list(r.facts, '|')])),\n  // ---------- System ----------\n  lane: $('Follow-ups 11AM').isExecuted ? 'fu' : 'jobs',\n  sheetId: SHEET_ID, sheetTab: 'Job Agent Tracker'\n};\n\nif (errors.length) throw new Error('Config errors: ' + errors.join('; '));\nreturn [{ json: cfg }];"
+      }
+    },
+    {
+      "name": "Is Jobs Lane",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        160
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "a",
+              "leftValue": "={{ $json.lane }}",
+              "rightValue": "jobs",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Build Queries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const c=$('Config').first().json; const ph='(\"send your resume\" OR \"share your resume\" OR \"send your cv\" OR \"share your cv\" OR \"mail your resume\" OR \"email your resume\" OR \"drop your cv\" OR \"mail us\")'; return c.searchRoles.map(r=>({json:{q:'site:linkedin.com/posts ('+r.terms.map(t=>'\"'+t+'\"').join(' OR ')+') (hiring OR opening OR vacancy) '+ph}}));"
+      }
+    },
+    {
+      "name": "SerpApi Search",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "parameters": {
+        "url": "https://serpapi.com/search.json",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "engine",
+              "value": "google"
+            },
+            {
+              "name": "q",
+              "value": "={{ $json.q }}"
+            },
+            {
+              "name": "num",
+              "value": "50"
+            },
+            {
+              "name": "tbs",
+              "value": "={{ 'qdr:d' + $('Config').first().json.postMaxAgeDays }}"
+            },
+            {
+              "name": "gl",
+              "value": "in"
+            },
+            {
+              "name": "hl",
+              "value": "en"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 45000
+        }
+      }
+    },
+    {
+      "name": "Extract Candidates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const c=$('Config').first().json; const RX={'Business Analyst':/business\\s+analyst/i,'Data Analyst':/data\\s+analyst|associate\\s+analyst/i,'Data Scientist':/data\\s+scientist/i,'AI Engineer':/\\b(ai|ml|genai|gen\\s?ai|generative\\s+ai|llm|machine\\s+learning)\\s+engineer/i}; const seen=new Set(), out=[]; for(const it of $input.all()){ if(/fixed spelling/i.test(it.json.search_information?.organic_results_state||'')) continue; for(const r of it.json.organic_results||[]){ const link=r.link||''; if(!/linkedin\\.com\\/(posts|feed\\/update|pulse)/i.test(link)) continue; let age=null; const am=link.match(/(?:activity|ugcPost|share)[-:](\\d{16,20})/i); if(am){ age=(Date.now()-Number(BigInt(am[1])>>22n))/86400000; } else if(r.date){ const dm=String(r.date).match(/(\\d+)\\s*(minute|hour|day|week|month|year)s?\\s*ago/i); if(dm){ age=Number(dm[1])*({minute:1/1440,hour:1/24,day:1,week:7,month:30,year:365})[dm[2].toLowerCase()]; } else { const t=Date.parse(r.date); if(!isNaN(t)) age=(Date.now()-t)/86400000; } } if(age!==null&&age>c.postMaxAgeDays) continue; const title=r.title||''; const text=(title+'. '+(r.snippet||'')).replace(/\\s*[\\[({]\\s*at\\s*[\\])}]\\s*/gi,'@').replace(/\\s*[\\[({]\\s*dot\\s*[\\])}]\\s*/gi,'.'); if(/open\\s?to\\s?work|i am (currently )?(looking|seeking)|got laid off|was laid off/i.test(text)) continue; if(!/hiring|opening|vacanc|looking for|join (our|us)|apply|resume|\\bcv\\b/i.test(text)) continue; let role=null,best=1e9; for(const [k,x] of Object.entries(RX)){ const m=text.match(x); if(m&&m.index<best){best=m.index;role=k;} } if(!role||!c.resumes[role]) continue; const yrs=[...text.matchAll(/(\\d{1,2})\\s*(?:\\+|-|\\u2013|to)?\\s*(?:\\d{1,2})?\\s*\\+?\\s*(?:years?|yrs?)\\b/gi)].map(m=>Number(m[1])); if(yrs.some(y=>y>c.maxYears)) continue; const email=(text.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}/g)||[]).map(e=>e.toLowerCase().replace(/\\.+$/,'')).find(e=>!/no-?reply|donotreply|example\\.|@linkedin\\.|\\.(png|jpe?g|gif|webp|svg)$/.test(e)); if(!email||seen.has(email)) continue; seen.add(email); const author=(title.match(/^(.+?)\\s+on\\s+LinkedIn/i)||title.match(/^(.+?)['\\u2019]s Post/i)||[])[1]||''; const first=author.split(/\\s+/)[0].replace(/[^A-Za-z]/g,''); const greet=first.length>2&&email.split('@')[0].includes(first.toLowerCase())?first:''; const postUrl=link.split('?')[0]; out.push({json:{email,role,postUrl,author,greet,snippet:String(r.snippet||'').slice(0,400),key:email+'|'+postUrl}}); } } return out;"
+      }
+    },
+    {
+      "name": "Read Tracker Jobs",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1760,
+        0
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Config').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Config').first().json.sheetTab }}"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Prepare Applications",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const c=$('Config').first().json; const low=v=>String(v||'').trim().toLowerCase(); const emails=new Set(), urls=new Set(); for(const i of $input.all()){ const r=i.json; if(/^failed/i.test(r.Status||'')||r.Notes==='No reply received') continue; if(r['HR Email']) emails.add(low(r['HR Email'])); if(r['Post URL']) urls.add(low(r['Post URL'])); } return $('Extract Candidates').all().map(i=>i.json).filter(x=>!emails.has(x.email)&&!urls.has(low(x.postUrl))).slice(0,c.maxPerRun).map(x=>{ const greeting=x.greet?'Hi '+x.greet+',':'Hello Hiring Team,'; const facts=(c.facts[x.role]||[]).slice(0,2); const res=c.resumes[x.role]; const fallback=[greeting,'I saw your LinkedIn post about the '+x.role+' opening and would like to be considered. '+c.intro,'Relevant work:\\n'+facts.map(f=>'- '+f[0].toUpperCase()+f.slice(1)).join('\\n'),'My resume is attached. If my profile fits, could you consider or recommend me for this role, or direct me to the right person?','Thank you for your time.'].join('\\n\\n'); const prompt='Write a job application email body of 80 to 120 words.\\nRole: '+x.role+'\\nCandidate: '+c.myName+'. '+c.intro+'\\nRecruiter post (context only): '+x.snippet+'\\nUse only these facts: '+facts.join('; ')+'\\nSay the resume is attached and politely ask to be considered or recommended.'; return {json:{kind:'app',key:x.key,to:x.email,role:x.role,author:x.author,postUrl:x.postUrl,greeting,prompt,fallback,resumeFileId:res.fileId,resumeName:res.name}}; });"
+      }
+    },
+    {
+      "name": "Read Tracker FU",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1100,
+        320
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Config').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Config').first().json.sheetTab }}"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "List Sent Mail",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        320
+      ],
+      "executeOnce": true,
+      "parameters": {
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "=in:sent newer_than:{{ $('Config').first().json.lookbackDays }}d {subject:application subject:applying subject:referral}"
+            },
+            {
+              "name": "maxResults",
+              "value": "500"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Pick Threads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        320
+      ],
+      "parameters": {
+        "jsCode": "const rows=$('Read Tracker FU').all().map(i=>i.json); const known=new Set(rows.map(r=>String(r['Gmail Thread ID']||''))); const open=rows.filter(r=>r['Gmail Thread ID']&&r.Status==='Sent'&&!['Sent','Replied','Bounced','Skipped'].includes(r['FU2 Status'])).map(r=>({json:{threadId:String(r['Gmail Thread ID']),row:r}})); const fresh=[...new Set(($input.first().json.messages||[]).map(m=>m.threadId))].filter(t=>!known.has(t)).map(t=>({json:{threadId:t,row:null}})); return [...open,...fresh];"
+      }
+    },
+    {
+      "name": "Get Thread",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1760,
+        320
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "url": "=https://gmail.googleapis.com/gmail/v1/users/me/threads/{{ $json.threadId }}?format=full",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 5,
+              "batchInterval": 1000
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Sync and Due",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        320
+      ],
+      "parameters": {
+        "jsCode": "const c=$('Config').first().json; const picks=$('Pick Threads').all(); const DAY=86400000; const ist=ms=>new Date(ms+19800000); const ymd=d=>d.toISOString().slice(0,10); const roll=d=>{while([0,6].includes(d.getUTCDay())) d=new Date(d.getTime()+DAY); return d;}; const head=(m,n)=>(m.payload?.headers||[]).find(h=>h.name.toLowerCase()===n)?.value||''; const textOf=p=>{ if(!p) return ''; if(p.mimeType==='text/plain'&&p.body?.data) return Buffer.from(p.body.data,'base64url').toString('utf8'); return (p.parts||[]).map(textOf).find(Boolean)||''; }; const today=ymd(ist(Date.now())); const out=[]; $input.all().forEach((it,i)=>{ const {threadId,row}=picks[i].json; const msgs=(it.json.messages||[]).filter(m=>!(m.labelIds||[]).includes('DRAFT')); if(!msgs.length||!(msgs[0].labelIds||[]).includes('SENT')) return; const sent=msgs.filter(m=>(m.labelIds||[]).includes('SENT')); const other=msgs.filter(m=>!(m.labelIds||[]).includes('SENT')); const first=sent[0]; const subject=head(first,'subject'); if(!row&&/^(re|fwd):/i.test(subject)) return; const to=(head(first,'to').match(/[^\\s<>,\"]+@[^\\s<>,\"]+/)||[])[0]; if(!to||[c.myEmail,'dhananjayraj8210@gmail.com'].includes(to.toLowerCase())) return; const role=row?.Role||subject.replace(/^(job\\s+)?application(\\s+for)?\\s*[:\\-\\u2013]?\\s*/i,'').split(/\\s*\\|\\s*|\\s+[\\-\\u2013]\\s+/)[0].replace(/\\s+(role|position)$/i,'').trim(); const t1=Number(first.internalDate); const fu1=roll(new Date(ist(t1).getTime()+(ist(t1).getUTCHours()>=17?2:1)*DAY)); const fu2=roll(new Date((sent[1]?ist(Number(sent[1].internalDate)):fu1).getTime()+2*DAY)); const skipped=row&&row['FU1 Status']==='Skipped'; let s1=sent.length>1?'Sent':(skipped?'Skipped':'Pending'); let s2=sent.length>2?'Sent':(row?.['FU2 Status']==='Skipped'?'Skipped':'Pending'); if(other.length){ const bounce=other.some(m=>/mailer-daemon|postmaster/i.test(head(m,'from'))); s2=bounce?'Bounced':'Replied'; if(sent.length<2) s1=s2; } const key=row?.Key||'gmail|'+threadId; const upd={Key:key,'FU1 Due':ymd(fu1),'FU2 Due':ymd(fu2),'FU1 Status':s1,'FU2 Status':s2}; if(!row) Object.assign(upd,{'Logged At':ist(t1).toISOString().slice(0,16).replace('T',' '),Status:'Sent',Role:role,'HR Email':to,Subject:subject,'Email Body':textOf(first.payload).slice(0,3000),'Gmail Message ID':first.id,'Gmail Thread ID':threadId}); if(!row||['FU1 Due','FU2 Due','FU1 Status','FU2 Status'].some(k=>String(row[k]||'')!==upd[k])) out.push({json:{type:'row',row:upd}}); const stage=sent.length; const status=stage===1?s1:s2; const due=ymd(stage===1?fu1:fu2); if(other.length||stage>2||status!=='Pending'||due>today||Date.now()-t1>c.lookbackDays*DAY) return; const greeting='Dear Hiring Team,'; const date=ymd(ist(t1)); const fallback=greeting+'\\n\\nI am following up on my application for the '+role+' position, sent on '+date+'. I remain interested in the opportunity.\\n\\nCould you let me know if there is any update on the next steps? I would be happy to share more information.\\n\\nThank you for your time.'; const prompt='Write follow-up email number '+stage+' to a recruiter, '+(stage===1?'70 to 110':'40 to 70')+' words.\\nRole: '+role+'. Original email sent on '+date+'. Ask politely for an update. You may mention at most two items from the original email.\\nOriginal email:\\n'+textOf(first.payload).slice(0,3000); out.push({json:{type:'draft',kind:'fu',stage,key,to,role,threadId,msgId:head(sent[sent.length-1],'message-id'),subject:'Re: '+subject.replace(/^(re:\\s*)+/i,''),greeting,prompt,fallback}}); }); return out;"
+      }
+    },
+    {
+      "name": "Sync Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        260
+      ],
+      "parameters": {
+        "jsCode": "return $input.all().filter(i=>i.json.type==='row').map(i=>({json:i.json.row}));"
+      }
+    },
+    {
+      "name": "Upsert Sync",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2420,
+        260
+      ],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Config').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Config').first().json.sheetTab }}"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "Key"
+          ],
+          "schema": [
+            {
+              "id": "Key",
+              "displayName": "Key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Logged At",
+              "displayName": "Logged At",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Run Slot",
+              "displayName": "Run Slot",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Status",
+              "displayName": "Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Role",
+              "displayName": "Role",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Resume Attached",
+              "displayName": "Resume Attached",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "HR Email",
+              "displayName": "HR Email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Post Author",
+              "displayName": "Post Author",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Post URL",
+              "displayName": "Post URL",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Subject",
+              "displayName": "Subject",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Email Body",
+              "displayName": "Email Body",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Gmail Message ID",
+              "displayName": "Gmail Message ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Gmail Thread ID",
+              "displayName": "Gmail Thread ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "FU1 Due",
+              "displayName": "FU1 Due",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "FU2 Due",
+              "displayName": "FU2 Due",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "FU1 Status",
+              "displayName": "FU1 Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "FU2 Status",
+              "displayName": "FU2 Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Notes",
+              "displayName": "Notes",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Due Followups",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        420
+      ],
+      "parameters": {
+        "jsCode": "return $input.all().filter(i=>i.json.type==='draft').slice(0,$('Config').first().json.maxPerRun).map(i=>({json:i.json}));"
+      }
+    },
+    {
+      "name": "Draft Queue",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2640,
+        160
+      ],
+      "parameters": {}
+    },
+    {
+      "name": "NVIDIA Write",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2860,
+        160
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "parameters": {
+        "method": "POST",
+        "url": "https://integrate.api.nvidia.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({model:$('Config').first().json.llmModel,temperature:0.3,max_tokens:2000,messages:[{role:'system',content:'detailed thinking off. You write recruiter emails. Reply with only a JSON object with one key, paragraphs, holding an array of 2 or 3 short strings. Tone: '+$('Config').first().json.tone+'. No greeting, sign-off, subject or markdown. Use only the facts given. Never claim anything happened after an earlier email.'},{role:'user',content:$json.prompt}]}) }}",
+        "options": {
+          "timeout": 120000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 2000
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Build Digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        160
+      ],
+      "parameters": {
+        "jsCode": "const c = $('Config').first().json;\nconst q = $('Draft Queue').all();\nconst esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst links = [['LinkedIn', c.linkedin], ['GitHub', c.github], ['Portfolio', c.portfolio]].filter(x => x[1]);\n\nconst block = t => {\n  const lines = t.split('\\n');\n  const items = lines.filter(l => l.startsWith('- '));\n  const head = lines.filter(l => !l.startsWith('- ')).map(esc).join('<br>');\n  return (head ? `<p>${head}</p>` : '') + (items.length ? `<ul>${items.map(l => `<li>${esc(l.slice(2))}</li>`).join('')}</ul>` : '');\n};\n\nconst drafts = $input.all().map((r, i) => {\n  const d = q[i].json;\n  let parts, by = 'NVIDIA';\n  try {\n    const raw = String(r.json.choices[0].message.content).replace(/<think>[\\s\\S]*?<\\/think>/gi, '');\n    parts = JSON.parse(raw.match(/\\{[\\s\\S]*\\}/)[0]).paragraphs.map(s => String(s).trim());\n    const all = parts.join(' ');\n    const words = all.split(/\\s+/).length;\n    if (words < 30 || words > c.maxWords + 40 || /[\\[\\]{}<>]|since (applying|then|sending)/i.test(all)) throw new Error('invalid');\n  } catch (e) {\n    parts = d.fallback.split('\\n\\n').slice(1);\n    by = 'Template';\n  }\n  const subject = d.kind === 'app' ? c.subjectTemplate.replace('{role}', d.role).replace('{name}', c.myName) : d.subject;\n  const sign = ['Best regards,', c.myName, c.headline, c.phone].filter(Boolean);\n  const body = [d.greeting, ...parts, [...sign, ...links.map(x => `${x[0]}: ${x[1]}`)].join('\\n')].join('\\n\\n');\n  const html = `<div style=\"font-family:Arial,sans-serif;font-size:14px;line-height:1.6;color:#222\"><p>${esc(d.greeting)}</p>${parts.map(block).join('')}<p style=\"border-top:2px solid ${esc(c.accentColor)};padding-top:8px\">${sign.map(esc).join('<br>')}<br>${links.map(x => `<a href=\"${esc(x[1])}\">${x[0]}</a>`).join(' | ')}</p></div>`;\n  return { ...d, by, subject, body, html };\n}).filter(d => !c.blockedDomains.some(x => d.to.toLowerCase().endsWith(x))).map((d, i) => ({ ...d, idx: i + 1 }));\n\nif (!drafts.length) return [];\nconst msg = 'Reply with: all | none | 1,3 | all except 2\\n\\n' + drafts.map(d => `[${d.idx}] ${d.kind === 'app' ? 'NEW APPLICATION' : 'FOLLOW-UP ' + d.stage} | ${d.role}\\nTo: ${d.to}${d.postUrl ? '\\nPost: ' + d.postUrl : ''}\\nSubject: ${d.subject}\\nWritten by: ${d.by}\\n\\n${d.body}`).join('\\n\\n----------\\n\\n');\nreturn [{ json: { drafts, msg, subject: `[Job Agent] ${drafts.length} email(s) to approve` } }];"
+      }
+    },
+    {
+      "name": "Ask Approval",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3300,
+        160
+      ],
+      "webhookId": "7c1d2a90-5b1e-4f0a-9d3b-1a2b3c4d5e61",
+      "parameters": {
+        "operation": "sendAndWait",
+        "sendTo": "={{ $('Config').first().json.myEmail }}",
+        "subject": "={{ $json.subject }}",
+        "message": "={{ $json.msg }}",
+        "responseType": "freeText",
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "resumeAmount": 5
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Parse Approval",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3520,
+        160
+      ],
+      "parameters": {
+        "jsCode": "const drafts=$('Build Digest').first().json.drafts; const d=$input.first()?.json?.data; const raw=typeof d==='string'?d:String(d?.text??''); const t=raw.trim().toLowerCase(); const nums=(t.match(/\\d+/g)||[]).map(Number); const send=new Set(); let note='Not selected by you'; if(/^all\\s+except[\\d\\s,]+$/.test(t)) drafts.forEach(x=>{if(!nums.includes(x.idx)) send.add(x.idx);}); else if(/^(all|yes|ok|approve)$/.test(t)) drafts.forEach(x=>send.add(x.idx)); else if(/^\\d[\\d\\s,]*$/.test(t)) nums.forEach(n=>send.add(n)); else if(!/^(none|no|skip)$/.test(t)) note='No reply received'; return drafts.map(x=>({json:{...x,decision:send.has(x.idx)?'send':'skip',note}}));"
+      }
+    },
+    {
+      "name": "Approved",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3740,
+        160
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "b",
+              "leftValue": "={{ $json.decision }}",
+              "rightValue": "send",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Loop",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        3960,
+        60
+      ],
+      "parameters": {
+        "options": {}
+      }
+    },
+    {
+      "name": "Is Application",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4180,
+        80
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c",
+              "leftValue": "={{ $json.kind }}",
+              "rightValue": "app",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Download Resume",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        4400,
+        0
+      ],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.resumeFileId }}"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Send Application",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4620,
+        0
+      ],
+      "webhookId": "7c1d2a90-5b1e-4f0a-9d3b-1a2b3c4d5e62",
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "sendTo": "={{ $('Loop').item.json.to }}",
+        "subject": "={{ $('Loop').item.json.subject }}",
+        "emailType": "html",
+        "message": "={{ $('Loop').item.json.html }}",
+        "options": {
+          "appendAttribution": false,
+          "senderName": "={{ $('Config').first().json.myName }}",
+          "attachmentsUi": {
+            "attachmentsBinary": [
+              {}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "Build MIME",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4400,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const f=$json; const mime=['To: '+f.to,'Subject: =?UTF-8?B?'+Buffer.from(f.subject).toString('base64')+'?=','In-Reply-To: '+f.msgId,'References: '+f.msgId,'MIME-Version: 1.0','Content-Type: text/html; charset=\"UTF-8\"','Content-Transfer-Encoding: base64','',Buffer.from(f.html).toString('base64').replace(/(.{76})/g,'$1\\r\\n')].join('\\r\\n'); return {json:{...f,raw:Buffer.from(mime).toString('base64url')}};"
+      }
+    },
+    {
+      "name": "Send Followup",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4620,
+        200
+      ],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({raw:$json.raw,threadId:$json.threadId}) }}",
+        "options": {}
+      }
+    },
+    {
+      "name": "Result Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4840,
+        100
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const d=$('Loop').item.json; const j=$json; const e=j.error?String(j.error.message||j.error).slice(0,300):''; const DAY=86400000; const now=new Date(Date.now()+19800000); const ymd=x=>x.toISOString().slice(0,10); const roll=x=>{while([0,6].includes(x.getUTCDay())) x=new Date(x.getTime()+DAY); return x;}; const at=now.toISOString().slice(0,16).replace('T',' '); if(d.kind==='fu'){ const row={Key:d.key,Notes:e||('FU'+d.stage+' sent '+at)}; if(!e){ row['FU'+d.stage+' Status']='Sent'; if(d.stage===1) row['FU2 Due']=ymd(roll(new Date(now.getTime()+2*DAY))); } return {json:row}; } const fu1=roll(new Date(now.getTime()+(now.getUTCHours()>=17?2:1)*DAY)); return {json:{Key:d.key,'Logged At':at,'Run Slot':now.getUTCHours()<14?'Morning':'Evening',Status:e?'Failed':'Sent',Role:d.role,'Resume Attached':e?'':d.resumeName,'HR Email':d.to,'Post Author':d.author,'Post URL':d.postUrl,Subject:d.subject,'Email Body':d.body,'Gmail Message ID':j.id||'','Gmail Thread ID':j.threadId||'','FU1 Due':e?'':ymd(fu1),'FU2 Due':e?'':ymd(roll(new Date(fu1.getTime()+2*DAY))),'FU1 Status':e?'':'Pending','FU2 Status':e?'':'Pending',Notes:e}};"
+      }
+    },
+    {
+      "name": "Upsert Result",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        5060,
+        100
+      ],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Config').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Config').first().json.sheetTab }}"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "Key"
+          ],
+          "schema": [
+            {
+              "id": "Key",
+              "displayName": "Key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Logged At",
+              "displayName": "Logged At",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Run Slot",
+              "displayName": "Run Slot",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Status",
+              "displayName": "Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Role",
+              "displayName": "Role",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Resume Attached",
+              "displayName": "Resume Attached",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "HR Email",
+              "displayName": "HR Email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Post Author",
+              "displayName": "Post Author",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Post URL",
+              "displayName": "Post URL",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Subject",
+              "displayName": "Subject",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Email Body",
+              "displayName": "Email Body",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Gmail Message ID",
+              "displayName": "Gmail Message ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Gmail Thread ID",
+              "displayName": "Gmail Thread ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "FU1 Due",
+              "displayName": "FU1 Due",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "FU2 Due",
+              "displayName": "FU2 Due",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "FU1 Status",
+              "displayName": "FU1 Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "FU2 Status",
+              "displayName": "FU2 Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Notes",
+              "displayName": "Notes",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Pause",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        5280,
+        100
+      ],
+      "webhookId": "7c1d2a90-5b1e-4f0a-9d3b-1a2b3c4d5e63",
+      "parameters": {
+        "amount": "={{ Math.floor(Math.random()*30)+20 }}"
+      }
+    },
+    {
+      "name": "Skip Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3960,
+        320
+      ],
+      "parameters": {
+        "jsCode": "return $input.all().map(i=>i.json).filter(d=>d.kind==='app'||d.note!=='No reply received').map(d=>{ if(d.kind==='fu'){ const row={Key:d.key,'FU2 Status':'Skipped',Notes:d.note}; if(d.stage===1) row['FU1 Status']='Skipped'; return {json:row}; } return {json:{Key:d.key,Status:'Skipped',Role:d.role,'HR Email':d.to,'Post Author':d.author,'Post URL':d.postUrl,Subject:d.subject,'Email Body':d.body,Notes:d.note}}; });"
+      }
+    },
+    {
+      "name": "Upsert Skipped",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4180,
+        320
+      ],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Config').first().json.sheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Config').first().json.sheetTab }}"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "Key"
+          ],
+          "schema": [
+            {
+              "id": "Key",
+              "displayName": "Key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Logged At",
+              "displayName": "Logged At",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Run Slot",
+              "displayName": "Run Slot",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Status",
+              "displayName": "Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Role",
+              "displayName": "Role",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Resume Attached",
+              "displayName": "Resume Attached",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "HR Email",
+              "displayName": "HR Email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Post Author",
+              "displayName": "Post Author",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Post URL",
+              "displayName": "Post URL",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Subject",
+              "displayName": "Subject",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Email Body",
+              "displayName": "Email Body",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Gmail Message ID",
+              "displayName": "Gmail Message ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Gmail Thread ID",
+              "displayName": "Gmail Thread ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "FU1 Due",
+              "displayName": "FU1 Due",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "FU2 Due",
+              "displayName": "FU2 Due",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "FU1 Status",
+              "displayName": "FU1 Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "FU2 Status",
+              "displayName": "FU2 Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Notes",
+              "displayName": "Notes",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Jobs 10AM 6PM": {
+      "main": [
+        [
+          {
+            "node": "Read Profile",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual test": {
+      "main": [
+        [
+          {
+            "node": "Read Profile",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Follow-ups 11AM": {
+      "main": [
+        [
+          {
+            "node": "Read Profile",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Profile": {
+      "main": [
+        [
+          {
+            "node": "Read Roles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Roles": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Is Jobs Lane",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Jobs Lane": {
+      "main": [
+        [
+          {
+            "node": "Build Queries",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read Tracker FU",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Queries": {
+      "main": [
+        [
+          {
+            "node": "SerpApi Search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SerpApi Search": {
+      "main": [
+        [
+          {
+            "node": "Extract Candidates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Candidates": {
+      "main": [
+        [
+          {
+            "node": "Read Tracker Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Tracker Jobs": {
+      "main": [
+        [
+          {
+            "node": "Prepare Applications",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Applications": {
+      "main": [
+        [
+          {
+            "node": "Draft Queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Tracker FU": {
+      "main": [
+        [
+          {
+            "node": "List Sent Mail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List Sent Mail": {
+      "main": [
+        [
+          {
+            "node": "Pick Threads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick Threads": {
+      "main": [
+        [
+          {
+            "node": "Get Thread",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Thread": {
+      "main": [
+        [
+          {
+            "node": "Sync and Due",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sync and Due": {
+      "main": [
+        [
+          {
+            "node": "Sync Rows",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Due Followups",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sync Rows": {
+      "main": [
+        [
+          {
+            "node": "Upsert Sync",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Due Followups": {
+      "main": [
+        [
+          {
+            "node": "Draft Queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Draft Queue": {
+      "main": [
+        [
+          {
+            "node": "NVIDIA Write",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "NVIDIA Write": {
+      "main": [
+        [
+          {
+            "node": "Build Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Digest": {
+      "main": [
+        [
+          {
+            "node": "Ask Approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Approval": {
+      "main": [
+        [
+          {
+            "node": "Parse Approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Approval": {
+      "main": [
+        [
+          {
+            "node": "Approved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved": {
+      "main": [
+        [
+          {
+            "node": "Loop",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Skip Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Is Application",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Application": {
+      "main": [
+        [
+          {
+            "node": "Download Resume",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build MIME",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Resume": {
+      "main": [
+        [
+          {
+            "node": "Send Application",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Result Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Application": {
+      "main": [
+        [
+          {
+            "node": "Result Row",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Result Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build MIME": {
+      "main": [
+        [
+          {
+            "node": "Send Followup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Followup": {
+      "main": [
+        [
+          {
+            "node": "Result Row",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Result Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Result Row": {
+      "main": [
+        [
+          {
+            "node": "Upsert Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Result": {
+      "main": [
+        [
+          {
+            "node": "Pause",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pause": {
+      "main": [
+        [
+          {
+            "node": "Loop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skip Rows": {
+      "main": [
+        [
+          {
+            "node": "Upsert Skipped",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
